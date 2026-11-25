@@ -1,0 +1,20 @@
+# rus-bot
+
+Учебный Telegram-бот про Promise на Cloudflare Workers. Общаться с пользователем на русском.
+Перенесён из `Desktop\4 урок\src\bot-mini.ts` (исходник не менялся).
+
+- Адрес: https://rus-bot.arq2102.workers.dev
+- Единственный секрет: `BOT_TOKEN`. Пользователь добавляет его сам в dash.cloudflare.com (Workers & Pages → `rus-bot` → Settings → Variables and Secrets).
+
+## Устройство
+
+- `src/index.ts`: `GET /` проверка; `GET /setup` подключает webhook на собственный адрес; `POST /webhook` проверяет секретный заголовок, отвечает сразу и передаёт сообщение в Durable Object `ChatSession` (по одному на чат). Пароль webhook вычисляется из `BOT_TOKEN` через HMAC.
+- `src/bot.ts`: команды бота. `/ask` ждёт следующий webhook того же чата через `Promise.withResolvers`.
+- `test/index.test.ts`: тесты с подменой Telegram и внешних сайтов.
+
+## Правила
+
+- Токен бота не читать, не выводить и не записывать в файлы проекта.
+- Проверки: `npm run check`, `npx vp test --run`. Деплой: `npx cf deploy`.
+- После смены токена снова открыть `/setup`.
+- Пока подключён webhook, локальный бот на `getUpdates` (`npm run bot:mini`) не работает.

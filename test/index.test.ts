@@ -1,0 +1,102 @@
+// Telegram и внешние сайты подменены: тесты не ходят в интернет.
+import { SELF } from "cloudflare:test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+interface Sent {
+	chat_id: number;
+	text: string;
+	reply_markup?: { keyboard: unknown[] };
+}
+
+interface Webhook {
+	url: string;
+	secret_token: string;
+}
+
+let sent: Sent[] = [];
+let webhooks: Webhook[] = [];
+let requested: string[] = [];
+
+beforeEach(() => {
+	sent = [];
+	webhooks = [];
+	requested = [];
+	vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.host === "api.telegram.org") {
+			const body: unknown = JSON.parse(init?.body as string);
+			if (url.pathname.endsWith("/setWebhook")) webhooks.push(body as Webhook);
+			else sent.push(body as Sent);
+			return Response.json({ ok: true, result: {} });
+		}
+		requested.push(url.host);
+		if (url.host === "api.open-meteo.com") {
+			return Response.json({ current: { temperature_2m: 5 } });
+		}
+		if (url.host === "open.er-api.com") return Response.json({ rates: { KZT: 460 } });
+		return new Response("down", { status: 503 });
+	});
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+// Подключаем webhook, как это сделал бы пользователь, и берём пароль, который получил бы Telegram.
+async function connect(): Promise<string> {
+	await SELF.fetch("https://example.com/setup");
+	return webhooks.at(-1)?.secret_token ?? "";
+}
+
+async function webhook(chat: number, text: string, secret?: string): Promise<Response> {
+	return SELF.fetch("https://example.com/webhook", {
+		method: "POST",
+		headers: { "X-Telegram-Bot-Api-Secret-Token": secret ?? (await connect()) },
+		body: JSON.stringify({ update_id: 1, message: { chat: { id: chat }, text } }),
+	});
+}
+
+const texts = (chat: number) => sent.filter((m) => m.chat_id === chat).map((m) => m.text);
+
+it("connects the webhook to its own address without exposing the token", async () => {
+	const response = await SELF.fetch("https://example.com/setup?url=https://evil.example/");
+	const body = await response.text();
+	expect(response.status).toBe(200);
+	expect(webhooks[0]?.url).toBe("https://example.com/webhook");
+	expect(webhooks[0]?.secret_token).toMatch(/^[0-9a-f]{64}$/);
+	expect(body).not.toContain("test-token");
+	expect(body).not.toContain(webhooks[0]?.secret_token);
+});
+
+it("rejects requests without the correct secret", async () => {
+	expect((await webhook(1, "/start", "wrong")).status).toBe(401);
+	expect(sent).toEqual([]);
+});
+
+it("answers /start with the keyboard", async () => {
+	expect((await webhook(2, "/start")).status).toBe(200);
+	await vi.waitFor(() => expect(sent).toHaveLength(1));
+	expect(sent[0]?.reply_markup?.keyboard).toHaveLength(4);
+});
+
+it("handles the /all button with Promise.all", async () => {
+	await webhook(3, "🛒 Всё сразу");
+	await vi.waitFor(() => expect(texts(3)).toEqual(["Алматы 5 °C, 1 USD = 460 KZT"]));
+	expect(requested.sort()).toEqual(["api.open-meteo.com", "open.er-api.com"]);
+});
+
+it("keeps /ask waiting for the next webhook request of the same chat", async () => {
+	await webhook(4, "/ask");
+	await vi.waitFor(() => expect(texts(4)).toEqual(["Как вас зовут? (10 секунд)"]));
+	await webhook(4, "Алия");
+	await vi.waitFor(() => expect(texts(4)).toContain("Привет, Алия! 👋"));
+	// Имя ушло ожидающему /ask, а не в поиск города.
+	expect(requested).toEqual([]);
+});
+
+it("reports a failed command to the chat", async () => {
+	await webhook(5, "/chain");
+	await vi.waitFor(() => expect(texts(5)).toEqual(["Кот сегодня недоступен 🐱"]));
+	await webhook(5, "/iss");
+	await vi.waitFor(() => expect(texts(5)).toContain("⚠️ Error: HTTP 503"));
+});

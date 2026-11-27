@@ -13,7 +13,7 @@ import { createBot, type Msg } from "./bot.ts";
 // поэтому /ask может дождаться следующего сообщения через Promise.withResolvers.
 export class ChatSession extends DurableObject {
 	// Сюда сообщения попадают только после проверки, что BOT_TOKEN добавлен (см. fetch ниже).
-	#handle = createBot(env.BOT_TOKEN?.trim() ?? "");
+	#handle = createBot(env.BOT_TOKEN?.trim() ?? "", env.CITY_KV);
 
 	onMessage(msg: Msg): Promise<void> {
 		return this.#handle(msg);

@@ -1,5 +1,6 @@
-// Telegram и внешние сайты подменены: тесты не ходят в интернет.
+// Telegram и внешние сайты подменены: тесты не ходят в интернет. KV в тестах локальная.
 import { SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 interface Sent {
@@ -30,6 +31,10 @@ beforeEach(() => {
 			return Response.json({ ok: true, result: {} });
 		}
 		requested.push(url.host);
+		if (url.host === "geocoding-api.open-meteo.com") {
+			const name = url.searchParams.get("name");
+			return Response.json({ results: [{ name, latitude: 1, longitude: 2 }] });
+		}
 		if (url.host === "api.open-meteo.com") {
 			return Response.json({ current: { temperature_2m: 5 } });
 		}
@@ -91,6 +96,32 @@ it("keeps /ask waiting for the next webhook request of the same chat", async () 
 	await webhook(4, "Алия");
 	await vi.waitFor(() => expect(texts(4)).toContain("Привет, Алия! 👋"));
 	// Имя ушло ожидающему /ask, а не в поиск города.
+	expect(requested).toEqual([]);
+});
+
+it("saves the city to KV as ChatSettings JSON under the chat id", async () => {
+	await webhook(10, "/city Астана");
+	await vi.waitFor(() => expect(texts(10)).toEqual(["Запомнил город: Астана"]));
+	expect(await env.CITY_KV.get("10")).toBe('{"city":"Астана"}');
+});
+
+it("shows the weather for the city saved by each chat", async () => {
+	await webhook(11, "/city Астана");
+	await webhook(12, "/city@rus_bot   Нью Йорк  ");
+	await vi.waitFor(() => expect([...texts(11), ...texts(12)]).toHaveLength(2));
+	await webhook(11, "/weather");
+	await webhook(12, "🌤 Погода в городе");
+	await vi.waitFor(() => expect(texts(11)).toContain("Астана: 5 °C"));
+	await vi.waitFor(() => expect(texts(12)).toContain("Нью Йорк: 5 °C"));
+});
+
+it("asks to set a city when there is none", async () => {
+	const hint = "Напиши /city и свой город";
+	await webhook(13, "/weather");
+	await vi.waitFor(() => expect(texts(13)).toEqual([hint]));
+	await webhook(13, "/city");
+	await vi.waitFor(() => expect(texts(13)).toEqual([hint, hint]));
+	expect(await env.CITY_KV.get("13")).toBeNull();
 	expect(requested).toEqual([]);
 });
 

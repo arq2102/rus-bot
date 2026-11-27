@@ -19,6 +19,8 @@ export default defineConfig({
 			// Секрет BOT_TOKEN добавляется в dash.cloudflare.com. Здесь он не объявлен:
 			// иначе cf не даст впервые опубликовать Worker без него. Тип описан в src/env.d.ts.
 			CHAT: bindings.durableObject({ worker: "rus-bot", exportName: "ChatSession" }),
+			// KV namespace my-bot-memory: здесь бот хранит город каждого чата. id не является секретом.
+			CITY_KV: bindings.kv({ id: "48c82f06cfe9412f86b01c700e7d684a" }),
 		},
 	},
 });

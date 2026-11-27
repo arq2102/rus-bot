@@ -1,10 +1,17 @@
 // Логика бота из bot-mini: по одной простой команде на каждый вариант Promise (помечены знаком ★).
-// Здесь нет ничего про Cloudflare: функция createBot получает токен и возвращает обработчик сообщений.
+// Функция createBot получает токен и KV для памяти и возвращает обработчик сообщений.
 
 export interface Msg {
 	chat: { id: number };
 	text?: string;
 }
+
+// Настройки чата. В KV лежат в виде JSON, ключ — id чата.
+export interface ChatSettings {
+	city: string;
+}
+
+const NO_CITY = "Напиши /city и свой город";
 
 interface Iss {
 	latitude: number;
@@ -56,7 +63,7 @@ const BUTTON_ROWS: [string, string][][] = [
 	],
 	[
 		["🙋 Спросить имя", "/ask"],
-		["🌤 Погода в городе", "/city"],
+		["🌤 Погода в городе", "/weather"],
 	],
 ];
 const keyboard = {
@@ -66,7 +73,7 @@ const keyboard = {
 };
 const buttonToCommand = new Map(BUTTON_ROWS.flat());
 
-export function createBot(token: string) {
+export function createBot(token: string, memory: KVNamespace) {
 	const API = `https://api.telegram.org/bot${token}`;
 	const tg = (method: string, params: object) => getJson(`${API}/${method}`, params);
 	const say = (chat_id: number, text: string, extra: object = {}) =>
@@ -74,7 +81,7 @@ export function createBot(token: string) {
 	// Токен не должен попасть ни в чат, ни в логи, даже внутри текста ошибки.
 	const safeText = (error: unknown) => String(error).replaceAll(token, "***");
 
-	// «Память» и список ожидания живут, пока жив объект чата (см. index.ts).
+	// Кэш МКС и список ожидания живут, пока жив объект чата (см. index.ts). Город хранится в KV.
 	const waiting = new Map<number, (text: string) => void>();
 	let issCache: { time: number; promise: Promise<Iss> } | null = null;
 
@@ -95,15 +102,29 @@ export function createBot(token: string) {
 		return promise;
 	}
 
-	const commands: Record<string, (chat: number) => Promise<unknown>> = {
+	// arg — всё, что написано после команды: у «/city Астана» это «Астана».
+	const commands: Record<string, (chat: number, arg: string) => Promise<unknown>> = {
 		"/start": (chat) =>
 			say(
 				chat,
-				"Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇\nИли напишите название города — пришлю погоду.",
+				"Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇\nЗапомнить город: /city Астана\nПогода в нём: /weather\nИли напишите название любого города — пришлю погоду.",
 				{ reply_markup: keyboard },
 			),
 
-		"/city": (chat) => say(chat, "Напишите название города, например: Париж"),
+		// Запоминаем город чата в KV.
+		"/city": async (chat, city) => {
+			if (!city) return say(chat, NO_CITY);
+			const settings: ChatSettings = { city };
+			await memory.put(String(chat), JSON.stringify(settings));
+			return say(chat, `Запомнил город: ${city}`);
+		},
+
+		// Погода в городе, который чат сохранил через /city.
+		"/weather": async (chat) => {
+			const settings = await memory.get<ChatSettings>(String(chat), "json");
+			if (!settings) return say(chat, NO_CITY);
+			return cityWeather(chat, settings.city);
+		},
 
 		// ★ Promise.all: все запросы сразу, ждём все. Упал один — упало всё.
 		"/all": async (chat) => {
@@ -172,7 +193,7 @@ export function createBot(token: string) {
 		},
 	};
 
-	// Всё, что не команда, считаем названием города.
+	// Погода по названию города. Сюда же попадает всё, что не команда.
 	async function cityWeather(chat: number, city: string): Promise<void> {
 		const geo = await getJson<{
 			results?: { name: string; latitude: number; longitude: number }[];
@@ -193,14 +214,18 @@ export function createBot(token: string) {
 		const text = msg.text?.trim();
 		if (!text) return;
 
-		const name = buttonToCommand.get(text) ?? text;
+		const input = buttonToCommand.get(text) ?? text;
+		// Делим «/city Астана» на команду и остальное. «@имя_бота» (так пишут в группах) отбрасываем.
+		const parts = /^(\/\w+)(?:@\w+)?(?:\s+(.*))?$/s.exec(input);
+		const name = parts?.[1] ?? input;
+		const arg = parts?.[2]?.trim() ?? "";
 
 		const waiter = waiting.get(chat);
 		if (waiter && !name.startsWith("/")) return waiter(text);
 
 		const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
 		// ★ Promise.try: любой сбой превращается в отклонённый Promise, и один .catch ловит всё.
-		await Promise.try(() => (command ? command(chat) : cityWeather(chat, text)))
+		await Promise.try(() => (command ? command(chat, arg) : cityWeather(chat, text)))
 			.catch((error: unknown) => say(chat, `⚠️ ${safeText(error)}`))
 			.catch((error: unknown) => console.log("не удалось ответить:", safeText(error)));
 	};

@@ -13,6 +13,22 @@ export interface ChatSettings {
 
 const NO_CITY = "Напиши /city и свой город";
 
+// interface проверяется только при проверке кода, а в KV во время работы может лежать что угодно.
+// Возвращает настройки, если запись им соответствует, иначе null.
+function parseSettings(raw: string | null): ChatSettings | null {
+	if (raw === null) return null; // записи нет
+	let data: unknown;
+	try {
+		data = JSON.parse(raw);
+	} catch {
+		return null; // это не JSON
+	}
+	if (typeof data !== "object" || data === null || !("city" in data)) return null;
+	const { city } = data;
+	if (typeof city !== "string" || !city.trim()) return null;
+	return { city: city.trim() };
+}
+
 interface Iss {
 	latitude: number;
 	longitude: number;
@@ -121,7 +137,8 @@ export function createBot(token: string, memory: KVNamespace) {
 
 		// Погода в городе, который чат сохранил через /city.
 		"/weather": async (chat) => {
-			const settings = await memory.get<ChatSettings>(String(chat), "json");
+			// Читаем как текст и проверяем сами. Сбой самой KV сюда не прячем: бот покажет ошибку.
+			const settings = parseSettings(await memory.get(String(chat)));
 			if (!settings) return say(chat, NO_CITY);
 			return cityWeather(chat, settings.city);
 		},

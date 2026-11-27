@@ -115,8 +115,41 @@ it("shows the weather for the city saved by each chat", async () => {
 	await vi.waitFor(() => expect(texts(12)).toContain("Нью Йорк: 5 °C"));
 });
 
+const hint = "Напиши /city и свой город";
+
+// То, что может оказаться в KV вместо ChatSettings.
+it.each([
+	[101, "не JSON", "Астана"],
+	[102, "нет поля city", '{"town":"Астана"}'],
+	[103, "null", "null"],
+	[104, "строка вместо объекта", '"Астана"'],
+	[105, "число вместо объекта", "5"],
+	[106, "массив", "[]"],
+	[107, "city не строка", '{"city":5}'],
+	[108, "пустой city", '{"city":""}'],
+	[109, "city из пробелов", '{"city":"   "}'],
+])("chat %i: replies with the hint when KV holds bad data (%s)", async (chat, _case, stored) => {
+	await env.CITY_KV.put(String(chat), stored);
+	await webhook(chat, "/weather");
+	await vi.waitFor(() => expect(texts(chat)).toEqual([hint]));
+	// Погоду не ищем, а запись сами не меняем.
+	expect(requested).toEqual([]);
+	expect(await env.CITY_KV.get(String(chat))).toBe(stored);
+});
+
+it("accepts extra fields, and /city repairs a bad record", async () => {
+	await env.CITY_KV.put("110", '{"city":"Астана","extra":1}');
+	await webhook(110, "/weather");
+	await vi.waitFor(() => expect(texts(110)).toEqual(["Астана: 5 °C"]));
+
+	await env.CITY_KV.put("111", "не JSON");
+	await webhook(111, "/city Астана");
+	await vi.waitFor(() => expect(texts(111)).toEqual(["Запомнил город: Астана"]));
+	await webhook(111, "/weather");
+	await vi.waitFor(() => expect(texts(111)).toContain("Астана: 5 °C"));
+});
+
 it("asks to set a city when there is none", async () => {
-	const hint = "Напиши /city и свой город";
 	await webhook(13, "/weather");
 	await vi.waitFor(() => expect(texts(13)).toEqual([hint]));
 	await webhook(13, "/city");

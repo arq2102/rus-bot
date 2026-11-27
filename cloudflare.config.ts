@@ -6,6 +6,12 @@ export default defineConfig({
 		name: "rus-bot",
 		compatibilityDate: "2026-11-23",
 		entrypoint,
+		// Настройки логов должны совпадать с панелью Cloudflare. Иначе cf deploy в Workers Builds
+		// останавливается, чтобы не изменить настройки, включённые в панели.
+		observability: {
+			logs: { enabled: true },
+			issues: { enabled: false },
+		},
 		exports: {
 			ChatSession: exports.durableObject({ storage: "sqlite" }),
 		},

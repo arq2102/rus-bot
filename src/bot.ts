@@ -118,9 +118,24 @@ const PROFILE_ROWS: Button[][] = [
 	["/menu"],
 ];
 
-// Клавиатура Telegram из рядов с надписями.
-const toKeyboard = (rows: string[][]) => ({
-	keyboard: rows.map((row) => row.map((text) => ({ text }))),
+// Цвета кнопок (Bot API 9.4): primary — синяя, success — зелёная, danger — красная.
+// Остальные кнопки обычные. Старые версии Telegram цвет просто не показывают.
+const BUTTON_STYLES: Partial<Record<Button, "primary" | "success" | "danger">> = {
+	"/weather": "success",
+	"/profile": "primary",
+	"/language": "primary",
+	"/forget_ask": "danger",
+	"/forget": "danger",
+};
+
+interface KeyboardButton {
+	text: string;
+	style?: "primary" | "success" | "danger";
+}
+
+// Клавиатура Telegram из рядов кнопок.
+const toKeyboard = (rows: KeyboardButton[][]) => ({
+	keyboard: rows,
 	resize_keyboard: true,
 	is_persistent: true,
 });
@@ -154,17 +169,22 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		t = TEXTS[next];
 	}
 
-	const labels = (rows: Button[][]) => rows.map((row) => row.map((command) => t.buttons[command]));
-	const mainKeyboard = () => toKeyboard(labels(BUTTON_ROWS));
-	const profileKeyboard = () => toKeyboard(labels(PROFILE_ROWS));
-	const confirmKeyboard = () => toKeyboard(labels([["/forget", "/cancel"]]));
+	// Кнопка команды: надпись на языке чата и цвет, если он задан.
+	const button = (command: Button): KeyboardButton => ({
+		text: t.buttons[command],
+		style: BUTTON_STYLES[command],
+	});
+	const buttons = (rows: Button[][]) => rows.map((row) => row.map(button));
+	const mainKeyboard = () => toKeyboard(buttons(BUTTON_ROWS));
+	const profileKeyboard = () => toKeyboard(buttons(PROFILE_ROWS));
+	const confirmKeyboard = () => toKeyboard(buttons([["/forget", "/cancel"]]));
 	// Готовые варианты по два в ряд и «Отмена» внизу.
 	const optionsKeyboard = (options: string[]) =>
 		toKeyboard([
 			...Array.from({ length: Math.ceil(options.length / 2) }, (_, i) =>
-				options.slice(i * 2, i * 2 + 2),
+				options.slice(i * 2, i * 2 + 2).map((text) => ({ text })),
 			),
-			[t.buttons["/cancel"]],
+			[button("/cancel")],
 		]);
 
 	function issNow(): Promise<Iss> {

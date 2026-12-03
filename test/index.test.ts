@@ -7,7 +7,7 @@ import { CITIES, LANGUAGE_NAMES, TEXTS } from "../src/texts.ts";
 interface Sent {
 	chat_id: number;
 	text: string;
-	reply_markup?: { keyboard: { text: string }[][] };
+	reply_markup?: { keyboard: { text: string; style?: string }[][] };
 }
 
 interface Webhook {
@@ -343,4 +343,31 @@ it("never uses one button label for two commands", () => {
 	for (const t of Object.values(TEXTS)) {
 		for (const option of Object.values(t.options).flat()) expect(commands.has(option)).toBe(false);
 	}
+});
+
+// Цветные кнопки в последнем ответе бота этому чату: надпись → цвет.
+const colors = (chat: number) =>
+	Object.fromEntries(
+		sent
+			.filter((m) => m.chat_id === chat)
+			.at(-1)
+			?.reply_markup?.keyboard.flat()
+			.filter((b) => b.style)
+			.map((b) => [b.text, b.style]) ?? [],
+	);
+
+it("colors the main, profile and delete buttons", async () => {
+	await ask(500, "/start");
+	expect(colors(500)).toEqual({
+		"🌤 Погода в городе": "success",
+		"👤 Профиль": "primary",
+		"🌐 Язык": "primary",
+	});
+	await ask(500, "👤 Профиль");
+	expect(colors(500)).toEqual({ "🗑 Удалить всё": "danger" });
+	await ask(500, "🗑 Удалить всё");
+	expect(colors(500)).toEqual({ "✅ Да, удалить": "danger" });
+	// Цвет зависит от команды, а не от языка.
+	await ask(500, "/language en");
+	expect(colors(500)["👤 Profile"]).toBe("primary");
 });

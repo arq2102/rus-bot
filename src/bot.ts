@@ -119,18 +119,21 @@ const PROFILE_ROWS: Button[][] = [
 ];
 
 // Цвета кнопок (Bot API 9.4): primary — синяя, success — зелёная, danger — красная.
-// Остальные кнопки обычные. Старые версии Telegram цвет просто не показывают.
-const BUTTON_STYLES: Partial<Record<Button, "primary" | "success" | "danger">> = {
+// Старые версии Telegram цвет просто не показывают.
+type Style = "primary" | "success" | "danger";
+
+// Кнопки команд синие, кроме перечисленных здесь. Готовые варианты ответа зелёные.
+const BUTTON_STYLES: Partial<Record<Button, Style>> = {
 	"/weather": "success",
-	"/profile": "primary",
-	"/language": "primary",
 	"/forget_ask": "danger",
 	"/forget": "danger",
+	"/menu": "danger",
+	"/cancel": "danger",
 };
 
 interface KeyboardButton {
 	text: string;
-	style?: "primary" | "success" | "danger";
+	style: Style;
 }
 
 // Клавиатура Telegram из рядов кнопок.
@@ -169,10 +172,10 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		t = TEXTS[next];
 	}
 
-	// Кнопка команды: надпись на языке чата и цвет, если он задан.
+	// Кнопка команды: надпись на языке чата и цвет.
 	const button = (command: Button): KeyboardButton => ({
 		text: t.buttons[command],
-		style: BUTTON_STYLES[command],
+		style: BUTTON_STYLES[command] ?? "primary",
 	});
 	const buttons = (rows: Button[][]) => rows.map((row) => row.map(button));
 	const mainKeyboard = () => toKeyboard(buttons(BUTTON_ROWS));
@@ -182,7 +185,7 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 	const optionsKeyboard = (options: string[]) =>
 		toKeyboard([
 			...Array.from({ length: Math.ceil(options.length / 2) }, (_, i) =>
-				options.slice(i * 2, i * 2 + 2).map((text) => ({ text })),
+				options.slice(i * 2, i * 2 + 2).map((text): KeyboardButton => ({ text, style: "success" })),
 			),
 			[button("/cancel")],
 		]);

@@ -345,28 +345,47 @@ it("never uses one button label for two commands", () => {
 	}
 });
 
-// Цветные кнопки в последнем ответе бота этому чату: надпись → цвет.
+// Кнопки в последнем ответе бота этому чату: надпись → цвет.
 const colors = (chat: number) =>
 	Object.fromEntries(
 		sent
 			.filter((m) => m.chat_id === chat)
 			.at(-1)
 			?.reply_markup?.keyboard.flat()
-			.filter((b) => b.style)
 			.map((b) => [b.text, b.style]) ?? [],
 	);
 
-it("colors the main, profile and delete buttons", async () => {
+// Сколько кнопок показано и есть ли среди них без цвета.
+const uncolored = (chat: number) => Object.values(colors(chat)).filter((style) => !style);
+
+it("colors every button", async () => {
 	await ask(500, "/start");
-	expect(colors(500)).toEqual({
+	expect(uncolored(500)).toEqual([]);
+	expect(colors(500)).toMatchObject({
+		"🛒 Всё сразу": "primary",
 		"🌤 Погода в городе": "success",
 		"👤 Профиль": "primary",
-		"🌐 Язык": "primary",
 	});
+
 	await ask(500, "👤 Профиль");
-	expect(colors(500)).toEqual({ "🗑 Удалить всё": "danger" });
+	expect(uncolored(500)).toEqual([]);
+	expect(colors(500)).toMatchObject({
+		"🏙 Город": "primary",
+		"🗑 Удалить всё": "danger",
+		"⬅️ Назад": "danger",
+	});
+
+	await ask(500, "🏙 Город");
+	expect(colors(500)).toEqual({
+		Астана: "success",
+		Алматы: "success",
+		Шымкент: "success",
+		Караганда: "success",
+		"❌ Отмена": "danger",
+	});
+
 	await ask(500, "🗑 Удалить всё");
-	expect(colors(500)).toEqual({ "✅ Да, удалить": "danger" });
+	expect(colors(500)).toEqual({ "✅ Да, удалить": "danger", "❌ Отмена": "danger" });
 	// Цвет зависит от команды, а не от языка.
 	await ask(500, "/language en");
 	expect(colors(500)["👤 Profile"]).toBe("primary");

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 interface Sent {
 	chat_id: number;
 	text: string;
-	reply_markup?: { keyboard: unknown[] };
+	reply_markup?: { keyboard: { text: string }[][] };
 }
 
 interface Webhook {
@@ -157,8 +157,9 @@ it("accepts extra fields, and /city repairs a bad record", async () => {
 it("asks to set a city when there is none", async () => {
 	await webhook(13, "/weather");
 	await vi.waitFor(() => expect(texts(13)).toEqual([hint]));
+	// /city без названия задаёт вопрос с готовыми вариантами и ничего не сохраняет.
 	await webhook(13, "/city");
-	await vi.waitFor(() => expect(texts(13)).toEqual([hint, hint]));
+	await vi.waitFor(() => expect(texts(13)).toEqual([hint, "Выберите город или напишите свой"]));
 	expect(await env.CITY_KV.get("13")).toBeNull();
 	expect(requested).toEqual([]);
 });
@@ -196,12 +197,11 @@ it("saves every profile field and shows them without erasing each other", async 
 });
 
 it("does not save invalid values", async () => {
-	const ageHint = "Напиши /age и свой возраст числом от 1 до 120";
-	for (const bad of ["/age", "/age abc", "/age 0", "/age 121", "/age 2.5", "/age -5"]) {
+	const ageHint = "Возраст — целое число от 1 до 120. Выберите или напишите ещё раз";
+	for (const bad of ["/age abc", "/age 0", "/age 121", "/age 2.5", "/age -5"]) {
 		expect(await ask(202, bad)).toBe(ageHint);
 	}
-	expect(await ask(202, "/currency EUR")).toBe("Напиши /currency USD или /currency KZT");
-	expect(await ask(202, "/country")).toBe("Напиши /country и свою страну");
+	expect(await ask(202, "/currency EUR")).toBe("Выберите USD или KZT");
 	const long = "я".repeat(101);
 	for (const command of ["/job", "/city"]) {
 		expect(await ask(202, `${command} ${long}`)).toBe("Слишком длинно: не больше 100 символов");
@@ -227,6 +227,78 @@ it("shows the bitcoin price in the chosen currency with the source", async () =>
 it("says so when the price is unavailable", async () => {
 	btcDown = true;
 	expect(await ask(205, "/btc")).toBe("Не получилось узнать цену. Попробуйте через минуту.");
+});
+
+// Надписи кнопок в последнем ответе бота этому чату.
+const buttons = (chat: number) =>
+	sent
+		.filter((m) => m.chat_id === chat)
+		.at(-1)
+		?.reply_markup?.keyboard.flat()
+		.map((button) => button.text) ?? [];
+
+it("fills the profile with ready-made buttons only", async () => {
+	await ask(300, "👤 Профиль");
+	expect(buttons(300)).toContain("🏙 Город");
+
+	expect(await ask(300, "🏙 Город")).toBe("Выберите город или напишите свой");
+	expect(buttons(300)).toEqual(["Астана", "Алматы", "Шымкент", "Караганда", "❌ Отмена"]);
+	expect(await ask(300, "Алматы")).toBe("Запомнил город: Алматы");
+	// После ответа возвращается меню профиля.
+	expect(buttons(300)).toContain("🌍 Страна");
+
+	for (const [field, option] of [
+		["🌍 Страна", "Казахстан"],
+		["🎂 Возраст", "25"],
+		["🏠 Адрес", "Центр"],
+		["💍 Семейное положение", "Холост / не замужем"],
+		["💼 Профессия", "Учитель"],
+		["💱 Валюта", "KZT"],
+	] as const) {
+		await ask(300, field);
+		expect(buttons(300)).toContain(option);
+		await ask(300, option);
+	}
+	expect(await ask(300, "👤 Профиль")).toBe(
+		profile(["Алматы", "Казахстан", "25", "Центр", "Холост / не замужем", "Учитель", "KZT"]),
+	);
+	expect(requested).toEqual([]);
+
+	await ask(300, "⬅️ Назад");
+	expect(buttons(300)).toContain("🛒 Всё сразу");
+});
+
+it("accepts a typed answer and keeps asking after a wrong one", async () => {
+	await ask(301, "🎂 Возраст");
+	expect(await ask(301, "много")).toContain("Возраст — целое число");
+	expect(await ask(301, "33")).toBe("Запомнил. Возраст: 33");
+	await ask(301, "💼 Профессия");
+	expect(await ask(301, "Пилот")).toBe("Запомнил. Профессия: Пилот");
+	// Вопрос закрыт: обычный текст снова означает город для погоды.
+	expect(await ask(301, "Париж")).toBe("Париж: 5 °C");
+});
+
+it("cancels the question on «Отмена» or another button", async () => {
+	await ask(302, "💼 Профессия");
+	expect(await ask(302, "❌ Отмена")).toBe("Отменил.");
+	expect(await ask(302, "Париж")).toBe("Париж: 5 °C");
+
+	await ask(302, "🌍 Страна");
+	await ask(302, "₿ Биткоин");
+	expect(await ask(302, "Париж")).toBe("Париж: 5 °C");
+	expect(await ask(302, "/profile")).toBe(empty);
+});
+
+it("asks for confirmation before deleting everything", async () => {
+	await ask(303, "/age 30");
+	expect(await ask(303, "🗑 Удалить всё")).toBe("Удалить все ваши настройки?");
+	expect(buttons(303)).toEqual(["✅ Да, удалить", "❌ Отмена"]);
+	await ask(303, "❌ Отмена");
+	expect(await ask(303, "/profile")).toContain("Возраст: 30");
+
+	await ask(303, "🗑 Удалить всё");
+	expect(await ask(303, "✅ Да, удалить")).toBe("Удалил все ваши настройки.");
+	expect(await ask(303, "/profile")).toBe(empty);
 });
 
 it("reports a failed command to the chat", async () => {

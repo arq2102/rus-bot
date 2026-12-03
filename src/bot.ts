@@ -21,55 +21,60 @@ export interface ChatSettings {
 }
 
 const NO_CITY = "Напиши /city и свой город";
-const NO_AGE = "Напиши /age и свой возраст числом от 1 до 120";
-const NO_CURRENCY = "Напиши /currency USD или /currency KZT";
+const NO_AGE = "Возраст — целое число от 1 до 120. Выберите или напишите ещё раз";
+const NO_CURRENCY = "Выберите USD или KZT";
 const NOT_SET = "не указано";
 const MAX_LENGTH = 100;
 const TOO_LONG = `Слишком длинно: не больше ${MAX_LENGTH} символов`;
 
 // Текстовые поля устроены одинаково, поэтому описаны списком.
 const TEXT_FIELDS = [
-	{
-		command: "/country",
-		key: "country",
-		label: "Страна",
-		hint: "Напиши /country и свою страну",
-	},
-	{
-		command: "/address",
-		key: "address",
-		label: "Адрес",
-		hint: "Напиши /address и свой адрес или район",
-	},
-	{
-		command: "/family",
-		key: "maritalStatus",
-		label: "Семейное положение",
-		hint: "Напиши /family и своё семейное положение",
-	},
-	{ command: "/job", key: "profession", label: "Профессия", hint: "Напиши /job и свою профессию" },
+	{ command: "/country", key: "country", label: "Страна" },
+	{ command: "/address", key: "address", label: "Адрес" },
+	{ command: "/family", key: "maritalStatus", label: "Семейное положение" },
+	{ command: "/job", key: "profession", label: "Профессия" },
 ] as const;
+
+// Поля, которые можно заполнить кнопками: вопрос бота и готовые варианты ответа.
+const FORM: Record<string, { question: string; options: string[] }> = {
+	"/city": {
+		question: "Выберите город или напишите свой",
+		options: ["Астана", "Алматы", "Шымкент", "Караганда"],
+	},
+	"/country": {
+		question: "Выберите страну или напишите свою",
+		options: ["Казахстан", "Россия", "Узбекистан", "Кыргызстан"],
+	},
+	"/age": {
+		question: "Выберите возраст или напишите свой",
+		options: ["18", "20", "25", "30", "40", "50"],
+	},
+	"/address": {
+		question: "Выберите район или напишите свой",
+		options: ["Центр", "Север", "Юг", "Восток", "Запад"],
+	},
+	"/family": {
+		question: "Выберите семейное положение или напишите своё",
+		options: ["Холост / не замужем", "Женат / замужем", "В разводе", "Вдовец / вдова"],
+	},
+	"/job": {
+		question: "Выберите профессию или напишите свою",
+		options: ["Учитель", "Врач", "Программист", "Инженер", "Водитель", "Студент"],
+	},
+	"/currency": { question: "Выберите валюту", options: ["USD", "KZT"] },
+};
 
 // Цена биткоина. Ключ не нужен, но CoinGecko требует ссылку на себя.
 const BTC = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,kzt";
 const BTC_SOURCE = "Data provided by CoinGecko: https://www.coingecko.com";
 
 const START_TEXT = `Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇
+
+👤 Профиль — заполнить данные о себе кнопками (необязательно)
+🌤 Погода в городе — погода в вашем городе
+₿ Биткоин — цена биткоина
+
 Или напишите название любого города — пришлю погоду.
-
-Профиль (необязательно):
-/city Астана
-/country Казахстан
-/age 25
-/address район
-/family семейное положение
-/job профессия
-/currency KZT
-
-/weather — погода в вашем городе
-/btc — цена биткоина
-/profile — что я о вас сохранил
-/forget — удалить всё
 
 Бот сохраняет то, что вы укажете в профиле. Владелец бота может это видеть.`;
 
@@ -146,12 +151,55 @@ const BUTTON_ROWS: [string, string][][] = [
 		["₿ Биткоин", "/btc"],
 	],
 ];
-const keyboard = {
-	keyboard: BUTTON_ROWS.map((row) => row.map(([text]) => ({ text }))),
+// Меню профиля появляется вместо главного после кнопки «👤 Профиль».
+const PROFILE_ROWS: [string, string][][] = [
+	[
+		["🏙 Город", "/city"],
+		["🌍 Страна", "/country"],
+	],
+	[
+		["🎂 Возраст", "/age"],
+		["🏠 Адрес", "/address"],
+	],
+	[
+		["💍 Семейное положение", "/family"],
+		["💼 Профессия", "/job"],
+	],
+	[
+		["💱 Валюта", "/currency"],
+		["🗑 Удалить всё", "/forget_ask"],
+	],
+	[["⬅️ Назад", "/menu"]],
+];
+const CANCEL = "❌ Отмена";
+const CONFIRM = "✅ Да, удалить";
+
+// Клавиатура Telegram из рядов с надписями.
+const toKeyboard = (rows: string[][]) => ({
+	keyboard: rows.map((row) => row.map((text) => ({ text }))),
 	resize_keyboard: true,
 	is_persistent: true,
-};
-const buttonToCommand = new Map(BUTTON_ROWS.flat());
+});
+const labels = (rows: [string, string][][]) => rows.map((row) => row.map(([text]) => text));
+const keyboard = toKeyboard(labels(BUTTON_ROWS));
+const profileKeyboard = toKeyboard(labels(PROFILE_ROWS));
+const confirmKeyboard = toKeyboard([[CONFIRM, CANCEL]]);
+// Готовые варианты по два в ряд и «Отмена» внизу.
+const optionsKeyboard = (options: string[]) =>
+	toKeyboard([
+		...Array.from({ length: Math.ceil(options.length / 2) }, (_, i) =>
+			options.slice(i * 2, i * 2 + 2),
+		),
+		[CANCEL],
+	]);
+
+// Нажатие кнопки присылает её надпись: переводим надпись в команду.
+const buttonToCommand = new Map<string, string>([
+	...BUTTON_ROWS.flat(),
+	...PROFILE_ROWS.flat(),
+	[CANCEL, "/cancel"],
+	[CONFIRM, "/forget"],
+]);
 
 export function createBot(token: string, memory: KVNamespace, storage: DurableObjectStorage) {
 	const API = `https://api.telegram.org/bot${token}`;
@@ -185,16 +233,22 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 
 	type Command = (chat: number, arg: string) => Promise<unknown>;
 
+	// Значение принято: бот больше не ждёт ответа и снова показывает меню профиля.
+	async function done(chat: number, message: string): Promise<unknown> {
+		await storage.delete("pending");
+		return say(chat, message, { reply_markup: profileKeyboard });
+	}
+
 	// Для каждого текстового поля делаем команду «проверить и сохранить».
+	// Пустое значение сюда не попадает: вместо этого бот задаёт вопрос (см. route ниже).
 	const textCommands = Object.fromEntries(
-		TEXT_FIELDS.map(({ command, key, label, hint }): [string, Command] => [
+		TEXT_FIELDS.map(({ command, key, label }): [string, Command] => [
 			command,
 			async (chat, value) => {
-				if (!value) return say(chat, hint);
 				if (value.length > MAX_LENGTH) return say(chat, TOO_LONG);
 				// У каждого поля свой ключ, поэтому одно поле не затирает другое.
 				await storage.put(key, value);
-				return say(chat, `Запомнил. ${label}: ${value}`);
+				return done(chat, `Запомнил. ${label}: ${value}`);
 			},
 		]),
 	);
@@ -219,15 +273,21 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 			const age = /^\d{1,3}$/.test(value) ? Number(value) : 0;
 			if (age < 1 || age > 120) return say(chat, NO_AGE);
 			await storage.put("age", age);
-			return say(chat, `Запомнил. Возраст: ${age}`);
+			return done(chat, `Запомнил. Возраст: ${age}`);
 		},
 
 		"/currency": async (chat, value) => {
 			const currency = value.toUpperCase();
 			if (currency !== "USD" && currency !== "KZT") return say(chat, NO_CURRENCY);
 			await storage.put("currency", currency);
-			return say(chat, `Запомнил. Валюта: ${currency}`);
+			return done(chat, `Запомнил. Валюта: ${currency}`);
 		},
+
+		"/menu": (chat) => say(chat, "Главное меню", { reply_markup: keyboard }),
+		// Сам вопрос уже отменён в route: любая другая команда его отменяет.
+		"/cancel": (chat) => say(chat, "Отменил.", { reply_markup: profileKeyboard }),
+		"/forget_ask": (chat) =>
+			say(chat, "Удалить все ваши настройки?", { reply_markup: confirmKeyboard }),
 
 		"/profile": async (chat) => {
 			const s = await readSettings(chat);
@@ -240,12 +300,12 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 				`Профессия: ${s.profession ?? NOT_SET}`,
 				`Валюта: ${s.currency ?? NOT_SET}`,
 			];
-			return say(chat, `Ваш профиль:\n${lines.join("\n")}`);
+			return say(chat, `Ваш профиль:\n${lines.join("\n")}`, { reply_markup: profileKeyboard });
 		},
 
 		"/forget": async (chat) => {
 			await Promise.all([memory.delete(String(chat)), storage.deleteAll()]);
-			return say(chat, "Удалил все ваши настройки.");
+			return say(chat, "Удалил все ваши настройки.", { reply_markup: profileKeyboard });
 		},
 
 		// Цену не храним: она меняется, поэтому спрашиваем в момент команды.
@@ -270,18 +330,18 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 
 		// Запоминаем город чата в KV.
 		"/city": async (chat, city) => {
-			if (!city) return say(chat, NO_CITY);
 			if (city.length > MAX_LENGTH) return say(chat, TOO_LONG);
 			const settings: ChatSettings = { city };
 			await memory.put(String(chat), JSON.stringify(settings));
-			return say(chat, `Запомнил город: ${city}`);
+			return done(chat, `Запомнил город: ${city}`);
 		},
 
 		// Погода в городе, который чат сохранил через /city.
 		"/weather": async (chat) => {
 			// Читаем как текст и проверяем сами. Сбой самой KV сюда не прячем: бот покажет ошибку.
 			const settings = parseSettings(await memory.get(String(chat)));
-			if (!settings) return say(chat, NO_CITY);
+			// Показываем меню профиля, чтобы кнопка «🏙 Город» была под рукой.
+			if (!settings) return say(chat, NO_CITY, { reply_markup: profileKeyboard });
 			return cityWeather(chat, settings.city);
 		},
 
@@ -379,13 +439,39 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		const name = parts?.[1] ?? input;
 		const arg = parts?.[2]?.trim() ?? "";
 
-		const waiter = waiting.get(chat);
-		if (waiter && !name.startsWith("/")) return waiter(text);
-
-		const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
 		// ★ Promise.try: любой сбой превращается в отклонённый Promise, и один .catch ловит всё.
-		await Promise.try(() => (command ? command(chat, arg) : cityWeather(chat, text)))
+		await Promise.try(() => route(chat, text, name, arg))
 			.catch((error: unknown) => say(chat, `⚠️ ${safeText(error)}`))
 			.catch((error: unknown) => console.log("не удалось ответить:", safeText(error)));
 	};
+
+	// Решает, что делать с сообщением.
+	async function route(chat: number, text: string, name: string, arg: string): Promise<unknown> {
+		const isCommand = name.startsWith("/");
+		// pending — команда, на вопрос которой бот ждёт ответ. Лежит в storage, чтобы не потеряться.
+		const pending = await storage.get<string>("pending");
+		const isAnswer = pending !== undefined && !isCommand;
+
+		if (!isAnswer) {
+			const waiter = waiting.get(chat);
+			if (waiter && !isCommand) return waiter(text);
+			if (pending) await storage.delete("pending"); // другая команда отменяет вопрос
+		}
+
+		// Ответ на вопрос превращаем в команду со значением: «Астана» → /city Астана.
+		const field = isAnswer ? pending : name;
+		const value = isAnswer ? text : arg;
+
+		const form = Object.hasOwn(FORM, field) ? FORM[field] : undefined;
+		if (form) {
+			// Пока значение не принято, бот ждёт его (done стирает pending).
+			await storage.put("pending", field);
+			if (!value) {
+				return say(chat, form.question, { reply_markup: optionsKeyboard(form.options) });
+			}
+		}
+
+		const command = Object.hasOwn(commands, field) ? commands[field] : undefined;
+		return command ? command(chat, value) : cityWeather(chat, text);
+	}
 }

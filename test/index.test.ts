@@ -2,6 +2,7 @@
 import { SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { CITIES, LANGUAGE_NAMES, TEXTS } from "../src/texts.ts";
 
 interface Sent {
 	chat_id: number;
@@ -17,12 +18,8 @@ interface Webhook {
 let sent: Sent[] = [];
 let webhooks: Webhook[] = [];
 let requested: string[] = [];
-let btcDown = false;
-let backupDown = false;
 
 beforeEach(() => {
-	btcDown = false;
-	backupDown = false;
 	sent = [];
 	webhooks = [];
 	requested = [];
@@ -43,12 +40,6 @@ beforeEach(() => {
 			return Response.json({ current: { temperature_2m: 5 } });
 		}
 		if (url.host === "open.er-api.com") return Response.json({ rates: { KZT: 460 } });
-		if (url.host === "api.coingecko.com" && !btcDown) {
-			return Response.json({ bitcoin: { usd: 54000, kzt: 24700000 } });
-		}
-		if (url.host === "api.coinpaprika.com" && !backupDown) {
-			return Response.json({ quotes: { USD: { price: 53000.504 } } });
-		}
 		return new Response("down", { status: 503 });
 	});
 });
@@ -222,40 +213,6 @@ it("deletes everything on /forget", async () => {
 	expect(await ask(203, "/profile")).toBe(empty);
 });
 
-it("shows the bitcoin price in the chosen currency with the source", async () => {
-	const source = "Data provided by CoinGecko: https://www.coingecko.com";
-	expect(await ask(204, "/btc")).toBe(`₿ Биткоин: 54 000 USD\n${source}`);
-	await ask(204, "/currency KZT");
-	expect(await ask(204, "₿ Биткоин")).toBe(`₿ Биткоин: 24 700 000 KZT\n${source}`);
-});
-
-it("takes the price from the backup source and logs why", async () => {
-	btcDown = true;
-	const log = vi.spyOn(console, "log");
-	const source = "Data provided by CoinPaprika: https://coinpaprika.com";
-	// ru-RU разделяет тысячи неразрывным пробелом.
-	expect(await ask(206, "/btc")).toBe(`₿ Биткоин: 53 000,5 USD\n${source}`);
-	expect(log).toHaveBeenCalledWith("цена: api.coingecko.com ответил HTTP 503");
-	log.mockRestore();
-
-	await ask(206, "/currency KZT");
-	expect(await ask(206, "/btc")).toBe(
-		`₿ Биткоин: 24 380 232 KZT\n${source}\n` +
-			"Тенге пересчитаны по курсу: Rates By Exchange Rate API https://www.exchangerate-api.com",
-	);
-});
-
-it("does not ask the backup source while the main one works", async () => {
-	await ask(207, "/btc");
-	expect(requested).toEqual(["api.coingecko.com"]);
-});
-
-it("says so when the price is unavailable", async () => {
-	btcDown = true;
-	backupDown = true;
-	expect(await ask(205, "/btc")).toBe("Не получилось узнать цену. Попробуйте через минуту.");
-});
-
 // Надписи кнопок в последнем ответе бота этому чату.
 const buttons = (chat: number) =>
 	sent
@@ -311,7 +268,7 @@ it("cancels the question on «Отмена» or another button", async () => {
 	expect(await ask(302, "Париж")).toBe("Париж: 5 °C");
 
 	await ask(302, "🌍 Страна");
-	await ask(302, "₿ Биткоин");
+	await ask(302, "👤 Профиль");
 	expect(await ask(302, "Париж")).toBe("Париж: 5 °C");
 	expect(await ask(302, "/profile")).toBe(empty);
 });
@@ -333,4 +290,57 @@ it("reports a failed command to the chat", async () => {
 	await vi.waitFor(() => expect(texts(5)).toEqual(["Кот сегодня недоступен 🐱"]));
 	await webhook(5, "/iss");
 	await vi.waitFor(() => expect(texts(5)).toContain("⚠️ Error: HTTP 503"));
+});
+
+it.each(["kk", "en", "zh"] as const)("speaks %s after the language button", async (lang) => {
+	const t = TEXTS[lang];
+	const chat = { kk: 400, en: 401, zh: 402 }[lang];
+	expect(await ask(chat, "🌐 Язык")).toBe("Выберите язык");
+	expect(buttons(chat)).toEqual([...Object.values(LANGUAGE_NAMES), "❌ Отмена"]);
+	expect(await ask(chat, LANGUAGE_NAMES[lang])).toBe(t.languageSet);
+	expect(buttons(chat)).toContain(t.buttons["/profile"]);
+	expect(buttons(chat)).toContain(t.buttons["/language"]);
+
+	expect(await ask(chat, t.buttons["/city"])).toBe(t.questions["/city"]);
+	const city = CITIES[0]!.names[lang];
+	expect(buttons(chat)).toContain(city);
+	expect(await ask(chat, city)).toBe(t.savedCity(city));
+	expect(await ask(chat, t.buttons["/weather"])).toBe(`${city}: 5 °C`);
+	// Город с кнопки не ищем по названию: координаты уже известны.
+	expect(requested).toEqual(["api.open-meteo.com"]);
+
+	expect(await ask(chat, t.buttons["/profile"])).toContain(`${t.profileTitle}
+`);
+});
+
+it("remembers the language, even after deleting the settings", async () => {
+	await ask(403, "/language en");
+	await ask(403, "/age 30");
+	// Старая русская кнопка тоже работает, а ответ — на выбранном языке.
+	expect(await ask(403, "👤 Профиль")).toContain("Age: 30");
+	expect(await ask(403, "🗑 Delete everything")).toBe("Delete all your settings?");
+	expect(await ask(403, "✅ Yes, delete")).toBe("All your settings are deleted.");
+	expect(await ask(403, "/profile")).toContain("Age: not set");
+	// Другой чат по-прежнему на русском.
+	expect(await ask(404, "/profile")).toBe(empty);
+});
+
+it("asks again when the language is unknown", async () => {
+	await ask(405, "🌐 Язык");
+	expect(await ask(405, "Deutsch")).toBe("Выберите язык из списка");
+	expect(await ask(405, "中文")).toBe(TEXTS.zh.languageSet);
+});
+
+it("never uses one button label for two commands", () => {
+	const commands = new Map<string, string>();
+	for (const t of Object.values(TEXTS)) {
+		for (const [command, label] of Object.entries(t.buttons)) {
+			expect(commands.get(label) ?? command).toBe(command);
+			commands.set(label, command);
+		}
+	}
+	// Готовый вариант ответа не должен совпасть с надписью кнопки.
+	for (const t of Object.values(TEXTS)) {
+		for (const option of Object.values(t.options).flat()) expect(commands.has(option)).toBe(false);
+	}
 });

@@ -1,6 +1,8 @@
 // Логика бота из bot-mini: по одной простой команде на каждый вариант Promise (помечены знаком ★).
 // Функция createBot получает токен и KV для памяти и возвращает обработчик сообщений.
 
+import { CITIES, LANGUAGE_NAMES, TEXTS, type Lang, type Texts } from "./texts.ts";
+
 export interface Msg {
 	chat: { id: number };
 	text?: string;
@@ -18,71 +20,34 @@ export interface ChatSettings {
 	maritalStatus?: string;
 	profession?: string;
 	currency?: Currency;
+	language?: Lang;
 }
 
-const NO_CITY = "Напиши /city и свой город";
-const NO_AGE = "Возраст — целое число от 1 до 120. Выберите или напишите ещё раз";
-const NO_CURRENCY = "Выберите USD или KZT";
-const NOT_SET = "не указано";
 const MAX_LENGTH = 100;
-const TOO_LONG = `Слишком длинно: не больше ${MAX_LENGTH} символов`;
 
 // Текстовые поля устроены одинаково, поэтому описаны списком.
 const TEXT_FIELDS = [
-	{ command: "/country", key: "country", label: "Страна" },
-	{ command: "/address", key: "address", label: "Адрес" },
-	{ command: "/family", key: "maritalStatus", label: "Семейное положение" },
-	{ command: "/job", key: "profession", label: "Профессия" },
+	{ command: "/country", key: "country" },
+	{ command: "/address", key: "address" },
+	{ command: "/family", key: "maritalStatus" },
+	{ command: "/job", key: "profession" },
 ] as const;
 
-// Поля, которые можно заполнить кнопками: вопрос бота и готовые варианты ответа.
-const FORM: Record<string, { question: string; options: string[] }> = {
-	"/city": {
-		question: "Выберите город или напишите свой",
-		options: ["Астана", "Алматы", "Шымкент", "Караганда"],
-	},
-	"/country": {
-		question: "Выберите страну или напишите свою",
-		options: ["Казахстан", "Россия", "Узбекистан", "Кыргызстан"],
-	},
-	"/age": {
-		question: "Выберите возраст или напишите свой",
-		options: ["18", "20", "25", "30", "40", "50"],
-	},
-	"/address": {
-		question: "Выберите район или напишите свой",
-		options: ["Центр", "Север", "Юг", "Восток", "Запад"],
-	},
-	"/family": {
-		question: "Выберите семейное положение или напишите своё",
-		options: ["Холост / не замужем", "Женат / замужем", "В разводе", "Вдовец / вдова"],
-	},
-	"/job": {
-		question: "Выберите профессию или напишите свою",
-		options: ["Учитель", "Врач", "Программист", "Инженер", "Водитель", "Студент"],
-	},
-	"/currency": { question: "Выберите валюту", options: ["USD", "KZT"] },
-};
-
-// Цена биткоина. Основной источник — CoinGecko, запасной — CoinPaprika.
-// Ключи не нужны, но оба требуют ссылку на себя.
-const COINGECKO = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,kzt";
-const COINGECKO_SOURCE = "Data provided by CoinGecko: https://www.coingecko.com";
-const COINPAPRIKA = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin?quotes=USD";
-const COINPAPRIKA_SOURCE = "Data provided by CoinPaprika: https://coinpaprika.com";
-// У CoinPaprika нет тенге: пересчитываем по курсу, и этот источник тоже нужно называть.
-const KZT_SOURCE =
-	"Тенге пересчитаны по курсу: Rates By Exchange Rate API https://www.exchangerate-api.com";
-
-const START_TEXT = `Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇
-
-👤 Профиль — заполнить данные о себе кнопками (необязательно)
-🌤 Погода в городе — погода в вашем городе
-₿ Биткоин — цена биткоина
-
-Или напишите название любого города — пришлю погоду.
-
-Бот сохраняет то, что вы укажете в профиле. Владелец бота может это видеть.`;
+// Готовые варианты ответа на вопрос бота. Надписи зависят от языка.
+function formOptions(command: keyof Texts["questions"], lang: Lang): string[] {
+	switch (command) {
+		case "/city":
+			return CITIES.map((city) => city.names[lang]);
+		case "/age":
+			return ["18", "20", "25", "30", "40", "50"];
+		case "/currency":
+			return ["USD", "KZT"];
+		case "/language":
+			return Object.values(LANGUAGE_NAMES);
+		default:
+			return TEXTS[lang].options[command];
+	}
+}
 
 // interface проверяется только при проверке кода, а в KV во время работы может лежать что угодно.
 // Возвращает настройки, если запись им соответствует, иначе null.
@@ -128,95 +93,30 @@ async function getJson<T>(url: string, body?: object): Promise<T> {
 	return (await res.json()) as T;
 }
 
-// Запрос для цены биткоина. При отказе возвращает null и пишет причину в логи Cloudflare.
-async function getPriceData<T>(url: string): Promise<T | null> {
-	const { host } = new URL(url);
-	try {
-		// Успешный ответ кэшируется на 2 минуты: у источников без ключа маленький лимит запросов.
-		const res = await fetch(url, {
-			headers: { "User-Agent": "telegram-bot" },
-			cf: { cacheTtlByStatus: { "200-299": 120, "300-599": 0 } },
-		});
-		if (res.ok) return await res.json<T>();
-		console.log(`цена: ${host} ответил HTTP ${res.status}`);
-	} catch (error) {
-		console.log(`цена: ${host} не ответил: ${String(error)}`);
-	}
-	return null;
-}
-
-interface Price {
-	value: number;
-	source: string;
-}
-
-async function fromCoinGecko(currency: Currency): Promise<Price | null> {
-	const data = await getPriceData<{ bitcoin?: { usd?: number; kzt?: number } }>(COINGECKO);
-	const value = data?.bitcoin?.[currency === "KZT" ? "kzt" : "usd"];
-	return value === undefined ? null : { value, source: COINGECKO_SOURCE };
-}
-
-async function fromCoinPaprika(currency: Currency): Promise<Price | null> {
-	const data = await getPriceData<{ quotes?: { USD?: { price?: number } } }>(COINPAPRIKA);
-	const usd = data?.quotes?.USD?.price;
-	if (usd === undefined) return null;
-	if (currency === "USD") return { value: usd, source: COINPAPRIKA_SOURCE };
-	const kzt = (await getPriceData<{ rates?: { KZT?: number } }>(RATES))?.rates?.KZT;
-	if (kzt === undefined) return null;
-	return { value: Math.round(usd * kzt), source: `${COINPAPRIKA_SOURCE}\n${KZT_SOURCE}` };
-}
-
 // ★ new Promise: сами создаём обещание, resolve — кнопка «готово».
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // Проверка сайта: ответил — вернёт его имя, нет — ошибку.
 const ping = (url: string) => getJson(url).then(() => new URL(url).host);
 
-// Кнопки внизу экрана: [надпись, команда]. Один внутренний список — один ряд.
-const BUTTON_ROWS: [string, string][][] = [
-	[
-		["🛒 Всё сразу", "/all"],
-		["📋 Отчёт", "/settled"],
-	],
-	[
-		["🏁 Гонка", "/race"],
-		["🥇 Первый успешный", "/any"],
-	],
-	[
-		["🔗 Цепочка", "/chain"],
-		["🛰 Где МКС", "/iss"],
-	],
-	[
-		["🙋 Спросить имя", "/ask"],
-		["🌤 Погода в городе", "/weather"],
-	],
-	[
-		["👤 Профиль", "/profile"],
-		["₿ Биткоин", "/btc"],
-	],
+type Button = keyof Texts["buttons"];
+
+// Кнопки внизу экрана заданы командами. Один внутренний список — один ряд.
+const BUTTON_ROWS: Button[][] = [
+	["/all", "/settled"],
+	["/race", "/any"],
+	["/chain", "/iss"],
+	["/ask", "/weather"],
+	["/profile", "/language"],
 ];
 // Меню профиля появляется вместо главного после кнопки «👤 Профиль».
-const PROFILE_ROWS: [string, string][][] = [
-	[
-		["🏙 Город", "/city"],
-		["🌍 Страна", "/country"],
-	],
-	[
-		["🎂 Возраст", "/age"],
-		["🏠 Адрес", "/address"],
-	],
-	[
-		["💍 Семейное положение", "/family"],
-		["💼 Профессия", "/job"],
-	],
-	[
-		["💱 Валюта", "/currency"],
-		["🗑 Удалить всё", "/forget_ask"],
-	],
-	[["⬅️ Назад", "/menu"]],
+const PROFILE_ROWS: Button[][] = [
+	["/city", "/country"],
+	["/age", "/address"],
+	["/family", "/job"],
+	["/currency", "/forget_ask"],
+	["/menu"],
 ];
-const CANCEL = "❌ Отмена";
-const CONFIRM = "✅ Да, удалить";
 
 // Клавиатура Telegram из рядов с надписями.
 const toKeyboard = (rows: string[][]) => ({
@@ -224,26 +124,14 @@ const toKeyboard = (rows: string[][]) => ({
 	resize_keyboard: true,
 	is_persistent: true,
 });
-const labels = (rows: [string, string][][]) => rows.map((row) => row.map(([text]) => text));
-const keyboard = toKeyboard(labels(BUTTON_ROWS));
-const profileKeyboard = toKeyboard(labels(PROFILE_ROWS));
-const confirmKeyboard = toKeyboard([[CONFIRM, CANCEL]]);
-// Готовые варианты по два в ряд и «Отмена» внизу.
-const optionsKeyboard = (options: string[]) =>
-	toKeyboard([
-		...Array.from({ length: Math.ceil(options.length / 2) }, (_, i) =>
-			options.slice(i * 2, i * 2 + 2),
-		),
-		[CANCEL],
-	]);
 
 // Нажатие кнопки присылает её надпись: переводим надпись в команду.
-const buttonToCommand = new Map<string, string>([
-	...BUTTON_ROWS.flat(),
-	...PROFILE_ROWS.flat(),
-	[CANCEL, "/cancel"],
-	[CONFIRM, "/forget"],
-]);
+// Берём надписи всех языков: на экране могла остаться клавиатура прежнего языка.
+const buttonToCommand = new Map<string, string>(
+	Object.values(TEXTS).flatMap((texts) =>
+		Object.entries(texts.buttons).map(([command, label]): [string, string] => [label, command]),
+	),
+);
 
 export function createBot(token: string, memory: KVNamespace, storage: DurableObjectStorage) {
 	const API = `https://api.telegram.org/bot${token}`;
@@ -258,15 +146,34 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 	const waiting = new Map<number, (text: string) => void>();
 	let issCache: { time: number; promise: Promise<Iss> } | null = null;
 
+	// Язык этого чата. Читается из storage перед каждым сообщением (см. handle).
+	let lang: Lang = "ru";
+	let t: Texts = TEXTS[lang];
+	function useLanguage(next: Lang): void {
+		lang = next;
+		t = TEXTS[next];
+	}
+
+	const labels = (rows: Button[][]) => rows.map((row) => row.map((command) => t.buttons[command]));
+	const mainKeyboard = () => toKeyboard(labels(BUTTON_ROWS));
+	const profileKeyboard = () => toKeyboard(labels(PROFILE_ROWS));
+	const confirmKeyboard = () => toKeyboard(labels([["/forget", "/cancel"]]));
+	// Готовые варианты по два в ряд и «Отмена» внизу.
+	const optionsKeyboard = (options: string[]) =>
+		toKeyboard([
+			...Array.from({ length: Math.ceil(options.length / 2) }, (_, i) =>
+				options.slice(i * 2, i * 2 + 2),
+			),
+			[t.buttons["/cancel"]],
+		]);
+
 	function issNow(): Promise<Iss> {
 		// ★ Promise.resolve: свежий (до 5 секунд) запрос отдаём из памяти.
 		if (issCache && Date.now() - issCache.time < 5000) return Promise.resolve(issCache.promise);
 
 		const promise = getJson<Iss>(ISS_URL).then((data) =>
 			// ★ Promise.reject: сами решаем, что ответ плохой. Это и есть «матрешка».
-			typeof data.latitude === "number"
-				? data
-				: Promise.reject(new Error("МКС прислала странный ответ")),
+			typeof data.latitude === "number" ? data : Promise.reject(new Error(t.issStrange)),
 		);
 		issCache = { time: Date.now(), promise };
 		promise.catch(() => {
@@ -280,19 +187,19 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 	// Значение принято: бот больше не ждёт ответа и снова показывает меню профиля.
 	async function done(chat: number, message: string): Promise<unknown> {
 		await storage.delete("pending");
-		return say(chat, message, { reply_markup: profileKeyboard });
+		return say(chat, message, { reply_markup: profileKeyboard() });
 	}
 
 	// Для каждого текстового поля делаем команду «проверить и сохранить».
 	// Пустое значение сюда не попадает: вместо этого бот задаёт вопрос (см. route ниже).
 	const textCommands = Object.fromEntries(
-		TEXT_FIELDS.map(({ command, key, label }): [string, Command] => [
+		TEXT_FIELDS.map(({ command, key }): [string, Command] => [
 			command,
 			async (chat, value) => {
-				if (value.length > MAX_LENGTH) return say(chat, TOO_LONG);
+				if (value.length > MAX_LENGTH) return say(chat, t.tooLong(MAX_LENGTH));
 				// У каждого поля свой ключ, поэтому одно поле не затирает другое.
 				await storage.put(key, value);
-				return done(chat, `Запомнил. ${label}: ${value}`);
+				return done(chat, t.saved(t.fields[key], value));
 			},
 		]),
 	);
@@ -310,68 +217,64 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 	const commands: Record<string, Command> = {
 		...textCommands,
 
-		"/start": (chat) => say(chat, START_TEXT, { reply_markup: keyboard }),
+		"/start": (chat) => say(chat, t.start, { reply_markup: mainKeyboard() }),
+
+		"/language": async (chat, value) => {
+			// Принимаем название языка («English») или его код («en»).
+			const wanted = value.toLowerCase();
+			const found = Object.entries(LANGUAGE_NAMES).find(
+				([code, title]) => code === wanted || title.toLowerCase() === wanted,
+			);
+			if (!found) return say(chat, t.noLanguage);
+			const next = found[0] as Lang;
+			await storage.put("language", next);
+			await storage.delete("pending");
+			useLanguage(next);
+			return say(chat, t.languageSet, { reply_markup: mainKeyboard() });
+		},
 
 		"/age": async (chat, value) => {
 			// Из Telegram приходит текст: проверяем, что это целое число в разумных пределах.
 			const age = /^\d{1,3}$/.test(value) ? Number(value) : 0;
-			if (age < 1 || age > 120) return say(chat, NO_AGE);
+			if (age < 1 || age > 120) return say(chat, t.noAge);
 			await storage.put("age", age);
-			return done(chat, `Запомнил. Возраст: ${age}`);
+			return done(chat, t.saved(t.fields.age, age));
 		},
 
 		"/currency": async (chat, value) => {
 			const currency = value.toUpperCase();
-			if (currency !== "USD" && currency !== "KZT") return say(chat, NO_CURRENCY);
+			if (currency !== "USD" && currency !== "KZT") return say(chat, t.noCurrency);
 			await storage.put("currency", currency);
-			return done(chat, `Запомнил. Валюта: ${currency}`);
+			return done(chat, t.saved(t.fields.currency, currency));
 		},
 
-		"/menu": (chat) => say(chat, "Главное меню", { reply_markup: keyboard }),
+		"/menu": (chat) => say(chat, t.mainMenu, { reply_markup: mainKeyboard() }),
 		// Сам вопрос уже отменён в route: любая другая команда его отменяет.
-		"/cancel": (chat) => say(chat, "Отменил.", { reply_markup: profileKeyboard }),
-		"/forget_ask": (chat) =>
-			say(chat, "Удалить все ваши настройки?", { reply_markup: confirmKeyboard }),
+		"/cancel": (chat) => say(chat, t.cancelled, { reply_markup: profileKeyboard() }),
+		"/forget_ask": (chat) => say(chat, t.askForget, { reply_markup: confirmKeyboard() }),
 
 		"/profile": async (chat) => {
 			const s = await readSettings(chat);
-			const lines = [
-				`Город: ${s.city ?? NOT_SET}`,
-				`Страна: ${s.country ?? NOT_SET}`,
-				`Возраст: ${s.age ?? NOT_SET}`,
-				`Адрес: ${s.address ?? NOT_SET}`,
-				`Семейное положение: ${s.maritalStatus ?? NOT_SET}`,
-				`Профессия: ${s.profession ?? NOT_SET}`,
-				`Валюта: ${s.currency ?? NOT_SET}`,
-			];
-			return say(chat, `Ваш профиль:\n${lines.join("\n")}`, { reply_markup: profileKeyboard });
+			const keys = Object.keys(t.fields) as (keyof Texts["fields"])[];
+			const lines = keys.map((key) => `${t.fields[key]}: ${s[key] ?? t.notSet}`);
+			return say(chat, `${t.profileTitle}\n${lines.join("\n")}`, {
+				reply_markup: profileKeyboard(),
+			});
 		},
 
 		"/forget": async (chat) => {
 			await Promise.all([memory.delete(String(chat)), storage.deleteAll()]);
-			return say(chat, "Удалил все ваши настройки.", { reply_markup: profileKeyboard });
-		},
-
-		// Цену не храним: она меняется, поэтому спрашиваем в момент команды.
-		"/btc": async (chat) => {
-			const currency = (await storage.get<Currency>("currency")) ?? "USD";
-			// Запасной источник спрашиваем, только если основной не дал цену.
-			const price = (await fromCoinGecko(currency)) ?? (await fromCoinPaprika(currency));
-			if (!price) return say(chat, "Не получилось узнать цену. Попробуйте через минуту.");
-			const value = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(
-				price.value,
-			);
-			return say(chat, `₿ Биткоин: ${value} ${currency}\n${price.source}`, {
-				link_preview_options: { is_disabled: true },
-			});
+			// Язык — не личные данные: оставляем, чтобы бот не переключился сам.
+			await storage.put("language", lang);
+			return say(chat, t.forgot, { reply_markup: profileKeyboard() });
 		},
 
 		// Запоминаем город чата в KV.
 		"/city": async (chat, city) => {
-			if (city.length > MAX_LENGTH) return say(chat, TOO_LONG);
+			if (city.length > MAX_LENGTH) return say(chat, t.tooLong(MAX_LENGTH));
 			const settings: ChatSettings = { city };
 			await memory.put(String(chat), JSON.stringify(settings));
-			return done(chat, `Запомнил город: ${city}`);
+			return done(chat, t.savedCity(city));
 		},
 
 		// Погода в городе, который чат сохранил через /city.
@@ -379,7 +282,7 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 			// Читаем как текст и проверяем сами. Сбой самой KV сюда не прячем: бот покажет ошибку.
 			const settings = parseSettings(await memory.get(String(chat)));
 			// Показываем меню профиля, чтобы кнопка «🏙 Город» была под рукой.
-			if (!settings) return say(chat, NO_CITY, { reply_markup: profileKeyboard });
+			if (!settings) return say(chat, t.noCity, { reply_markup: profileKeyboard() });
 			return cityWeather(chat, settings.city);
 		},
 
@@ -389,7 +292,7 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 				getJson<{ current: { temperature_2m: number } }>(WEATHER),
 				getJson<{ rates: Record<string, number> }>(RATES),
 			]);
-			await say(chat, `Алматы ${w.current.temperature_2m} °C, 1 USD = ${r.rates["KZT"]} KZT`);
+			await say(chat, `${t.almaty} ${w.current.temperature_2m} °C, 1 USD = ${r.rates["KZT"]} KZT`);
 		},
 
 		// ★ Promise.allSettled: ждём всех, в конце отчёт по каждому.
@@ -404,20 +307,20 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		// ★ Promise.race: побеждает первый закончивший (успехом или ошибкой).
 		"/race": async (chat) => {
 			const winner = await Promise.race([ping(WEATHER), ping(RATES), ping(CAT)]);
-			await say(chat, `Быстрее всех: ${winner}`);
+			await say(chat, t.fastest(winner));
 		},
 
 		// ★ Promise.any: побеждает первый успешный.
 		"/any": async (chat) => {
 			const winner = await Promise.any([ping(BROKEN), ping(RATES)]);
-			await say(chat, `Первым успешно ответил: ${winner}`);
+			await say(chat, t.firstSuccess(winner));
 		},
 
 		// ★ Цепочка .then → .catch → .finally.
 		"/chain": (chat) =>
 			getJson<{ fact: string }>(CAT)
 				.then((data) => data.fact)
-				.catch(() => "Кот сегодня недоступен 🐱")
+				.catch(() => t.catDown)
 				.then((text) => say(chat, text))
 				.finally(() => console.log("цепочка завершена")),
 
@@ -427,38 +330,50 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 			const under = await getJson<{ country_code: string }>(
 				`https://api.wheretheiss.at/v1/coordinates/${iss.latitude},${iss.longitude}`,
 			);
-			const where =
-				under.country_code === "??"
-					? "над океаном 🌊"
-					: `над страной с кодом ${under.country_code}`;
+			const where = under.country_code === "??" ? t.overOcean : t.overCountry(under.country_code);
 			await say(
 				chat,
-				`🛰 МКС сейчас ${where}\nШирота ${iss.latitude.toFixed(2)}, долгота ${iss.longitude.toFixed(2)}\n` +
-					`Высота ${Math.round(iss.altitude)} км, скорость ${Math.round(iss.velocity)} км/ч`,
+				t.iss(
+					where,
+					iss.latitude.toFixed(2),
+					iss.longitude.toFixed(2),
+					Math.round(iss.altitude),
+					Math.round(iss.velocity),
+				),
 			);
 		},
 
 		// ★ Promise.withResolvers: «кнопку готово» нажмёт handle(), когда человек ответит.
 		"/ask": async (chat) => {
-			await say(chat, "Как вас зовут? (10 секунд)");
+			await say(chat, t.askName);
 			const { promise, resolve } = Promise.withResolvers<string>();
 			waiting.set(chat, resolve);
 			const name = await Promise.race([promise, sleep(10_000).then(() => null)]);
 			// Повторный /ask мог заменить ожидание: чужое не удаляем.
 			if (waiting.get(chat) === resolve) waiting.delete(chat);
-			await say(chat, name ? `Привет, ${name}! 👋` : "Не дождался 😴");
+			await say(chat, name ? t.hello(name) : t.noAnswer);
 		},
 	};
 
-	// Погода по названию города. Сюда же попадает всё, что не команда.
-	async function cityWeather(chat: number, city: string): Promise<void> {
+	// Город с готовой кнопки (на любом языке) берём из списка, остальные ищем по названию.
+	async function findPlace(city: string) {
+		const wanted = city.toLowerCase();
+		const known = CITIES.find((item) =>
+			Object.values(item.names).some((title) => title.toLowerCase() === wanted),
+		);
+		if (known) return { ...known, name: known.names[lang] };
 		const geo = await getJson<{
 			results?: { name: string; latitude: number; longitude: number }[];
 		}>(
-			`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ru`,
+			`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=${lang}`,
 		);
-		const place = geo.results?.[0];
-		if (!place) return void (await say(chat, `Не нашёл город «${city}»`));
+		return geo.results?.[0];
+	}
+
+	// Погода по названию города. Сюда же попадает всё, что не команда.
+	async function cityWeather(chat: number, city: string): Promise<void> {
+		const place = await findPlace(city);
+		if (!place) return void (await say(chat, t.cityNotFound(city)));
 		const w = await getJson<{ current: { temperature_2m: number } }>(
 			`https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m`,
 		);
@@ -478,7 +393,10 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		const arg = parts?.[2]?.trim() ?? "";
 
 		// ★ Promise.try: любой сбой превращается в отклонённый Promise, и один .catch ловит всё.
-		await Promise.try(() => route(chat, text, name, arg))
+		await Promise.try(async () => {
+			useLanguage((await storage.get<Lang>("language")) ?? "ru");
+			return route(chat, text, name, arg);
+		})
 			.catch((error: unknown) => say(chat, `⚠️ ${safeText(error)}`))
 			.catch((error: unknown) => console.log("не удалось ответить:", safeText(error)));
 	};
@@ -500,12 +418,14 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		const field = isAnswer ? pending : name;
 		const value = isAnswer ? text : arg;
 
-		const form = Object.hasOwn(FORM, field) ? FORM[field] : undefined;
-		if (form) {
+		if (Object.hasOwn(t.questions, field)) {
+			const form = field as keyof Texts["questions"];
 			// Пока значение не принято, бот ждёт его (done стирает pending).
-			await storage.put("pending", field);
+			await storage.put("pending", form);
 			if (!value) {
-				return say(chat, form.question, { reply_markup: optionsKeyboard(form.options) });
+				return say(chat, t.questions[form], {
+					reply_markup: optionsKeyboard(formOptions(form, lang)),
+				});
 			}
 		}
 

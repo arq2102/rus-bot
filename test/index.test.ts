@@ -17,8 +17,10 @@ interface Webhook {
 let sent: Sent[] = [];
 let webhooks: Webhook[] = [];
 let requested: string[] = [];
+let btcDown = false;
 
 beforeEach(() => {
+	btcDown = false;
 	sent = [];
 	webhooks = [];
 	requested = [];
@@ -39,6 +41,9 @@ beforeEach(() => {
 			return Response.json({ current: { temperature_2m: 5 } });
 		}
 		if (url.host === "open.er-api.com") return Response.json({ rates: { KZT: 460 } });
+		if (url.host === "api.coingecko.com" && !btcDown) {
+			return Response.json({ bitcoin: { usd: 54000, kzt: 24700000 } });
+		}
 		return new Response("down", { status: 503 });
 	});
 });
@@ -81,7 +86,7 @@ it("rejects requests without the correct secret", async () => {
 it("answers /start with the keyboard", async () => {
 	expect((await webhook(2, "/start")).status).toBe(200);
 	await vi.waitFor(() => expect(sent).toHaveLength(1));
-	expect(sent[0]?.reply_markup?.keyboard).toHaveLength(4);
+	expect(sent[0]?.reply_markup?.keyboard).toHaveLength(5);
 });
 
 it("handles the /all button with Promise.all", async () => {
@@ -156,6 +161,72 @@ it("asks to set a city when there is none", async () => {
 	await vi.waitFor(() => expect(texts(13)).toEqual([hint, hint]));
 	expect(await env.CITY_KV.get("13")).toBeNull();
 	expect(requested).toEqual([]);
+});
+
+// Отправляет сообщение и ждёт ответ бота на него.
+async function ask(chat: number, text: string): Promise<string> {
+	const before = texts(chat).length;
+	await webhook(chat, text);
+	await vi.waitFor(() => expect(texts(chat).length).toBeGreaterThan(before));
+	return texts(chat).at(-1) ?? "";
+}
+
+const profile = (values: string[]) =>
+	["Город", "Страна", "Возраст", "Адрес", "Семейное положение", "Профессия", "Валюта"].reduce(
+		(text, label, i) => `${text}\n${label}: ${values[i]}`,
+		"Ваш профиль:",
+	);
+const empty = profile(Array<string>(7).fill("не указано"));
+
+it("saves every profile field and shows them without erasing each other", async () => {
+	expect(await ask(200, "/city Астана")).toBe("Запомнил город: Астана");
+	expect(await ask(200, "/country Казахстан")).toBe("Запомнил. Страна: Казахстан");
+	await ask(200, "/age 25");
+	await ask(200, "/address Центр");
+	await ask(200, "/family холост");
+	await ask(200, "/job учитель");
+	await ask(200, "/currency kzt");
+	expect(await ask(200, "👤 Профиль")).toBe(
+		profile(["Астана", "Казахстан", "25", "Центр", "холост", "учитель", "KZT"]),
+	);
+	// В KV по-прежнему только город.
+	expect(await env.CITY_KV.get("200")).toBe('{"city":"Астана"}');
+	// Другой чат чужих данных не видит.
+	expect(await ask(201, "/profile")).toBe(empty);
+});
+
+it("does not save invalid values", async () => {
+	const ageHint = "Напиши /age и свой возраст числом от 1 до 120";
+	for (const bad of ["/age", "/age abc", "/age 0", "/age 121", "/age 2.5", "/age -5"]) {
+		expect(await ask(202, bad)).toBe(ageHint);
+	}
+	expect(await ask(202, "/currency EUR")).toBe("Напиши /currency USD или /currency KZT");
+	expect(await ask(202, "/country")).toBe("Напиши /country и свою страну");
+	const long = "я".repeat(101);
+	for (const command of ["/job", "/city"]) {
+		expect(await ask(202, `${command} ${long}`)).toBe("Слишком длинно: не больше 100 символов");
+	}
+	expect(await ask(202, "/profile")).toBe(empty);
+});
+
+it("deletes everything on /forget", async () => {
+	await ask(203, "/city Астана");
+	await ask(203, "/age 30");
+	expect(await ask(203, "/forget")).toBe("Удалил все ваши настройки.");
+	expect(await env.CITY_KV.get("203")).toBeNull();
+	expect(await ask(203, "/profile")).toBe(empty);
+});
+
+it("shows the bitcoin price in the chosen currency with the source", async () => {
+	const source = "Data provided by CoinGecko: https://www.coingecko.com";
+	expect(await ask(204, "/btc")).toBe(`₿ Биткоин: 54 000 USD\n${source}`);
+	await ask(204, "/currency KZT");
+	expect(await ask(204, "₿ Биткоин")).toBe(`₿ Биткоин: 24 700 000 KZT\n${source}`);
+});
+
+it("says so when the price is unavailable", async () => {
+	btcDown = true;
+	expect(await ask(205, "/btc")).toBe("Не получилось узнать цену. Попробуйте через минуту.");
 });
 
 it("reports a failed command to the chat", async () => {

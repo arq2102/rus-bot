@@ -6,16 +6,76 @@ export interface Msg {
 	text?: string;
 }
 
-// Настройки чата. В KV лежат в виде JSON, ключ — id чата.
+export type Currency = "USD" | "KZT";
+
+// Настройки чата. Знак ? означает: поле может быть ещё не заполнено.
+// city лежит в KV (JSON, ключ — id чата), остальные поля — в хранилище Durable Object этого чата.
 export interface ChatSettings {
-	city: string;
+	city?: string;
+	country?: string;
+	age?: number;
+	address?: string;
+	maritalStatus?: string;
+	profession?: string;
+	currency?: Currency;
 }
 
 const NO_CITY = "Напиши /city и свой город";
+const NO_AGE = "Напиши /age и свой возраст числом от 1 до 120";
+const NO_CURRENCY = "Напиши /currency USD или /currency KZT";
+const NOT_SET = "не указано";
+const MAX_LENGTH = 100;
+const TOO_LONG = `Слишком длинно: не больше ${MAX_LENGTH} символов`;
+
+// Текстовые поля устроены одинаково, поэтому описаны списком.
+const TEXT_FIELDS = [
+	{
+		command: "/country",
+		key: "country",
+		label: "Страна",
+		hint: "Напиши /country и свою страну",
+	},
+	{
+		command: "/address",
+		key: "address",
+		label: "Адрес",
+		hint: "Напиши /address и свой адрес или район",
+	},
+	{
+		command: "/family",
+		key: "maritalStatus",
+		label: "Семейное положение",
+		hint: "Напиши /family и своё семейное положение",
+	},
+	{ command: "/job", key: "profession", label: "Профессия", hint: "Напиши /job и свою профессию" },
+] as const;
+
+// Цена биткоина. Ключ не нужен, но CoinGecko требует ссылку на себя.
+const BTC = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,kzt";
+const BTC_SOURCE = "Data provided by CoinGecko: https://www.coingecko.com";
+
+const START_TEXT = `Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇
+Или напишите название любого города — пришлю погоду.
+
+Профиль (необязательно):
+/city Астана
+/country Казахстан
+/age 25
+/address район
+/family семейное положение
+/job профессия
+/currency KZT
+
+/weather — погода в вашем городе
+/btc — цена биткоина
+/profile — что я о вас сохранил
+/forget — удалить всё
+
+Бот сохраняет то, что вы укажете в профиле. Владелец бота может это видеть.`;
 
 // interface проверяется только при проверке кода, а в KV во время работы может лежать что угодно.
 // Возвращает настройки, если запись им соответствует, иначе null.
-function parseSettings(raw: string | null): ChatSettings | null {
+function parseSettings(raw: string | null): { city: string } | null {
 	if (raw === null) return null; // записи нет
 	let data: unknown;
 	try {
@@ -81,6 +141,10 @@ const BUTTON_ROWS: [string, string][][] = [
 		["🙋 Спросить имя", "/ask"],
 		["🌤 Погода в городе", "/weather"],
 	],
+	[
+		["👤 Профиль", "/profile"],
+		["₿ Биткоин", "/btc"],
+	],
 ];
 const keyboard = {
 	keyboard: BUTTON_ROWS.map((row) => row.map(([text]) => ({ text }))),
@@ -89,7 +153,7 @@ const keyboard = {
 };
 const buttonToCommand = new Map(BUTTON_ROWS.flat());
 
-export function createBot(token: string, memory: KVNamespace) {
+export function createBot(token: string, memory: KVNamespace, storage: DurableObjectStorage) {
 	const API = `https://api.telegram.org/bot${token}`;
 	const tg = (method: string, params: object) => getJson(`${API}/${method}`, params);
 	const say = (chat_id: number, text: string, extra: object = {}) =>
@@ -97,7 +161,8 @@ export function createBot(token: string, memory: KVNamespace) {
 	// Токен не должен попасть ни в чат, ни в логи, даже внутри текста ошибки.
 	const safeText = (error: unknown) => String(error).replaceAll(token, "***");
 
-	// Кэш МКС и список ожидания живут, пока жив объект чата (см. index.ts). Город хранится в KV.
+	// Кэш МКС и список ожидания живут, пока жив объект чата (см. index.ts).
+	// Настройки чата переживают перезапуск: город в KV, остальное в storage.
 	const waiting = new Map<number, (text: string) => void>();
 	let issCache: { time: number; promise: Promise<Iss> } | null = null;
 
@@ -118,18 +183,95 @@ export function createBot(token: string, memory: KVNamespace) {
 		return promise;
 	}
 
+	type Command = (chat: number, arg: string) => Promise<unknown>;
+
+	// Для каждого текстового поля делаем команду «проверить и сохранить».
+	const textCommands = Object.fromEntries(
+		TEXT_FIELDS.map(({ command, key, label, hint }): [string, Command] => [
+			command,
+			async (chat, value) => {
+				if (!value) return say(chat, hint);
+				if (value.length > MAX_LENGTH) return say(chat, TOO_LONG);
+				// У каждого поля свой ключ, поэтому одно поле не затирает другое.
+				await storage.put(key, value);
+				return say(chat, `Запомнил. ${label}: ${value}`);
+			},
+		]),
+	);
+
+	// Собираем настройки из двух хранилищ в один объект.
+	async function readSettings(chat: number): Promise<ChatSettings> {
+		const [raw, stored] = await Promise.all([
+			memory.get(String(chat)),
+			storage.get(["country", "age", "address", "maritalStatus", "profession", "currency"]),
+		]);
+		return { ...(Object.fromEntries(stored) as ChatSettings), city: parseSettings(raw)?.city };
+	}
+
 	// arg — всё, что написано после команды: у «/city Астана» это «Астана».
-	const commands: Record<string, (chat: number, arg: string) => Promise<unknown>> = {
-		"/start": (chat) =>
-			say(
+	const commands: Record<string, Command> = {
+		...textCommands,
+
+		"/start": (chat) => say(chat, START_TEXT, { reply_markup: keyboard }),
+
+		"/age": async (chat, value) => {
+			// Из Telegram приходит текст: проверяем, что это целое число в разумных пределах.
+			const age = /^\d{1,3}$/.test(value) ? Number(value) : 0;
+			if (age < 1 || age > 120) return say(chat, NO_AGE);
+			await storage.put("age", age);
+			return say(chat, `Запомнил. Возраст: ${age}`);
+		},
+
+		"/currency": async (chat, value) => {
+			const currency = value.toUpperCase();
+			if (currency !== "USD" && currency !== "KZT") return say(chat, NO_CURRENCY);
+			await storage.put("currency", currency);
+			return say(chat, `Запомнил. Валюта: ${currency}`);
+		},
+
+		"/profile": async (chat) => {
+			const s = await readSettings(chat);
+			const lines = [
+				`Город: ${s.city ?? NOT_SET}`,
+				`Страна: ${s.country ?? NOT_SET}`,
+				`Возраст: ${s.age ?? NOT_SET}`,
+				`Адрес: ${s.address ?? NOT_SET}`,
+				`Семейное положение: ${s.maritalStatus ?? NOT_SET}`,
+				`Профессия: ${s.profession ?? NOT_SET}`,
+				`Валюта: ${s.currency ?? NOT_SET}`,
+			];
+			return say(chat, `Ваш профиль:\n${lines.join("\n")}`);
+		},
+
+		"/forget": async (chat) => {
+			await Promise.all([memory.delete(String(chat)), storage.deleteAll()]);
+			return say(chat, "Удалил все ваши настройки.");
+		},
+
+		// Цену не храним: она меняется, поэтому спрашиваем в момент команды.
+		"/btc": async (chat) => {
+			const currency = (await storage.get<Currency>("currency")) ?? "USD";
+			// Ответ кэшируется на 2 минуты: у CoinGecko без ключа очень маленький лимит запросов.
+			const res = await fetch(BTC, {
+				headers: { "User-Agent": "telegram-bot" },
+				cf: { cacheTtlByStatus: { "200-299": 120, "300-599": 0 } },
+			});
+			const data = res.ok ? await res.json<{ bitcoin?: { usd?: number; kzt?: number } }>() : null;
+			const price = data?.bitcoin?.[currency === "KZT" ? "kzt" : "usd"];
+			if (price === undefined) {
+				return say(chat, "Не получилось узнать цену. Попробуйте через минуту.");
+			}
+			return say(
 				chat,
-				"Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇\nЗапомнить город: /city Астана\nПогода в нём: /weather\nИли напишите название любого города — пришлю погоду.",
-				{ reply_markup: keyboard },
-			),
+				`₿ Биткоин: ${new Intl.NumberFormat("ru-RU").format(price)} ${currency}\n${BTC_SOURCE}`,
+				{ link_preview_options: { is_disabled: true } },
+			);
+		},
 
 		// Запоминаем город чата в KV.
 		"/city": async (chat, city) => {
 			if (!city) return say(chat, NO_CITY);
+			if (city.length > MAX_LENGTH) return say(chat, TOO_LONG);
 			const settings: ChatSettings = { city };
 			await memory.put(String(chat), JSON.stringify(settings));
 			return say(chat, `Запомнил город: ${city}`);

@@ -18,9 +18,11 @@ let sent: Sent[] = [];
 let webhooks: Webhook[] = [];
 let requested: string[] = [];
 let btcDown = false;
+let backupDown = false;
 
 beforeEach(() => {
 	btcDown = false;
+	backupDown = false;
 	sent = [];
 	webhooks = [];
 	requested = [];
@@ -43,6 +45,9 @@ beforeEach(() => {
 		if (url.host === "open.er-api.com") return Response.json({ rates: { KZT: 460 } });
 		if (url.host === "api.coingecko.com" && !btcDown) {
 			return Response.json({ bitcoin: { usd: 54000, kzt: 24700000 } });
+		}
+		if (url.host === "api.coinpaprika.com" && !backupDown) {
+			return Response.json({ quotes: { USD: { price: 53000.504 } } });
 		}
 		return new Response("down", { status: 503 });
 	});
@@ -224,8 +229,30 @@ it("shows the bitcoin price in the chosen currency with the source", async () =>
 	expect(await ask(204, "₿ Биткоин")).toBe(`₿ Биткоин: 24 700 000 KZT\n${source}`);
 });
 
+it("takes the price from the backup source and logs why", async () => {
+	btcDown = true;
+	const log = vi.spyOn(console, "log");
+	const source = "Data provided by CoinPaprika: https://coinpaprika.com";
+	// ru-RU разделяет тысячи неразрывным пробелом.
+	expect(await ask(206, "/btc")).toBe(`₿ Биткоин: 53 000,5 USD\n${source}`);
+	expect(log).toHaveBeenCalledWith("цена: api.coingecko.com ответил HTTP 503");
+	log.mockRestore();
+
+	await ask(206, "/currency KZT");
+	expect(await ask(206, "/btc")).toBe(
+		`₿ Биткоин: 24 380 232 KZT\n${source}\n` +
+			"Тенге пересчитаны по курсу: Rates By Exchange Rate API https://www.exchangerate-api.com",
+	);
+});
+
+it("does not ask the backup source while the main one works", async () => {
+	await ask(207, "/btc");
+	expect(requested).toEqual(["api.coingecko.com"]);
+});
+
 it("says so when the price is unavailable", async () => {
 	btcDown = true;
+	backupDown = true;
 	expect(await ask(205, "/btc")).toBe("Не получилось узнать цену. Попробуйте через минуту.");
 });
 

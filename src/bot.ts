@@ -64,9 +64,15 @@ const FORM: Record<string, { question: string; options: string[] }> = {
 	"/currency": { question: "Выберите валюту", options: ["USD", "KZT"] },
 };
 
-// Цена биткоина. Ключ не нужен, но CoinGecko требует ссылку на себя.
-const BTC = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,kzt";
-const BTC_SOURCE = "Data provided by CoinGecko: https://www.coingecko.com";
+// Цена биткоина. Основной источник — CoinGecko, запасной — CoinPaprika.
+// Ключи не нужны, но оба требуют ссылку на себя.
+const COINGECKO = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,kzt";
+const COINGECKO_SOURCE = "Data provided by CoinGecko: https://www.coingecko.com";
+const COINPAPRIKA = "https://api.coinpaprika.com/v1/tickers/btc-bitcoin?quotes=USD";
+const COINPAPRIKA_SOURCE = "Data provided by CoinPaprika: https://coinpaprika.com";
+// У CoinPaprika нет тенге: пересчитываем по курсу, и этот источник тоже нужно называть.
+const KZT_SOURCE =
+	"Тенге пересчитаны по курсу: Rates By Exchange Rate API https://www.exchangerate-api.com";
 
 const START_TEXT = `Привет! Я учебный бот про Promise. Нажимайте кнопки внизу 👇
 
@@ -120,6 +126,44 @@ async function getJson<T>(url: string, body?: object): Promise<T> {
 	);
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	return (await res.json()) as T;
+}
+
+// Запрос для цены биткоина. При отказе возвращает null и пишет причину в логи Cloudflare.
+async function getPriceData<T>(url: string): Promise<T | null> {
+	const { host } = new URL(url);
+	try {
+		// Успешный ответ кэшируется на 2 минуты: у источников без ключа маленький лимит запросов.
+		const res = await fetch(url, {
+			headers: { "User-Agent": "telegram-bot" },
+			cf: { cacheTtlByStatus: { "200-299": 120, "300-599": 0 } },
+		});
+		if (res.ok) return await res.json<T>();
+		console.log(`цена: ${host} ответил HTTP ${res.status}`);
+	} catch (error) {
+		console.log(`цена: ${host} не ответил: ${String(error)}`);
+	}
+	return null;
+}
+
+interface Price {
+	value: number;
+	source: string;
+}
+
+async function fromCoinGecko(currency: Currency): Promise<Price | null> {
+	const data = await getPriceData<{ bitcoin?: { usd?: number; kzt?: number } }>(COINGECKO);
+	const value = data?.bitcoin?.[currency === "KZT" ? "kzt" : "usd"];
+	return value === undefined ? null : { value, source: COINGECKO_SOURCE };
+}
+
+async function fromCoinPaprika(currency: Currency): Promise<Price | null> {
+	const data = await getPriceData<{ quotes?: { USD?: { price?: number } } }>(COINPAPRIKA);
+	const usd = data?.quotes?.USD?.price;
+	if (usd === undefined) return null;
+	if (currency === "USD") return { value: usd, source: COINPAPRIKA_SOURCE };
+	const kzt = (await getPriceData<{ rates?: { KZT?: number } }>(RATES))?.rates?.KZT;
+	if (kzt === undefined) return null;
+	return { value: Math.round(usd * kzt), source: `${COINPAPRIKA_SOURCE}\n${KZT_SOURCE}` };
 }
 
 // ★ new Promise: сами создаём обещание, resolve — кнопка «готово».
@@ -311,21 +355,15 @@ export function createBot(token: string, memory: KVNamespace, storage: DurableOb
 		// Цену не храним: она меняется, поэтому спрашиваем в момент команды.
 		"/btc": async (chat) => {
 			const currency = (await storage.get<Currency>("currency")) ?? "USD";
-			// Ответ кэшируется на 2 минуты: у CoinGecko без ключа очень маленький лимит запросов.
-			const res = await fetch(BTC, {
-				headers: { "User-Agent": "telegram-bot" },
-				cf: { cacheTtlByStatus: { "200-299": 120, "300-599": 0 } },
-			});
-			const data = res.ok ? await res.json<{ bitcoin?: { usd?: number; kzt?: number } }>() : null;
-			const price = data?.bitcoin?.[currency === "KZT" ? "kzt" : "usd"];
-			if (price === undefined) {
-				return say(chat, "Не получилось узнать цену. Попробуйте через минуту.");
-			}
-			return say(
-				chat,
-				`₿ Биткоин: ${new Intl.NumberFormat("ru-RU").format(price)} ${currency}\n${BTC_SOURCE}`,
-				{ link_preview_options: { is_disabled: true } },
+			// Запасной источник спрашиваем, только если основной не дал цену.
+			const price = (await fromCoinGecko(currency)) ?? (await fromCoinPaprika(currency));
+			if (!price) return say(chat, "Не получилось узнать цену. Попробуйте через минуту.");
+			const value = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(
+				price.value,
 			);
+			return say(chat, `₿ Биткоин: ${value} ${currency}\n${price.source}`, {
+				link_preview_options: { is_disabled: true },
+			});
 		},
 
 		// Запоминаем город чата в KV.
